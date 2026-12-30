@@ -1,0 +1,44 @@
+# Builds only the Mali driver (build/vulkan.mali.so), with the Kirin 8000 change in
+# drivers/mali/kirin8000-mem-import.patch, and keeps the result for on-device testing.
+# The toolchain matches .github/actions/parts (clang, lld, meson venv, libdrm), and
+# `only: mali` skips everything but the driver. See docs/kirin8000.md.
+name: Kirin 8000 Mali driver
+on:
+  workflow_dispatch:
+  push:
+    branches: ["test/kirin8000-mem-import"]
+    paths: ["drivers/mali/**", "drivers/mesa/**", "tools/**", ".github/actions/parts/**", ".github/workflows/kirin8000-mali.yml"]
+  pull_request:
+    paths: ["drivers/mali/**", ".github/workflows/kirin8000-mali.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: kirin8000-mali-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mali:
+    name: PanVK for Mali
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/parts
+        with:
+          cache: "yes"
+          only: mali
+      - name: Say what the driver is
+        shell: bash
+        run: |
+          ls -l build/vulkan.mali.so
+          sha256sum build/vulkan.mali.so
+          strings build/vulkan.mali.so | grep -m3 -E "Huawei layout|MTK SLC layout|Mesa 26\." || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: vulkan.mali.so
+          path: build/vulkan.mali.so
+          retention-days: 14
+          if-no-files-found: error
