@@ -43,16 +43,20 @@ found at `.text` offset `0x92b720`:
 Mesa/Arm sends `0xC0188016` (size **24**). Size differs → ENOTTY → no buffer imports → the
 guest gets no memory → the boot never reaches step 19.
 
-## Fix (proposed)
+## Fix (in this branch)
 
-Mirror `panvk-kbase-android` patch `patches/csf-v11/186-retry-mem-import-with-the-mtk-slc-layout.patch`,
-but for the **Huawei 32-byte** layout:
+`drivers/mali/kirin8000-mem-import.patch` extends the retry chain in Mesa
+`src/panfrost/lib/kmod/kbase_kmod.c` : `kbase_kmod_import_dmabuf()` with a **third layout** —
+Huawei's **32-byte** one — applied after `panvk-kbase-android`'s MTK (40-byte) retry (patch 186):
 
-- In Mesa `src/panfrost/lib/kmod/kbase_kmod.c` : `kbase_kmod_import_dmabuf()` — on ENOTTY,
-  retry `nr 22` with a **32-byte** struct (extra 8 bytes zero), then latch the layout per process.
-- Gate on `props.gpu_id == 0xa8670000` (and/or on the retry succeeding), so Arm kernels are untouched.
-- Wire the patch into `drivers/mali/mali.sh` (applied after `mali.patch`), same as `kirin990.patch`
-  is wired into `kirin.sh`.
+- 0 unknown · 1 Arm (24) · 2 MTK (40) · **3 Huawei (32)**.
+- On failure it retries `nr 22` with a zeroed 32-byte struct; because the command is built with
+  `_IOWR(KBASE_IOCTL_TYPE, 22, __typeof__(hreq))`, the word becomes `0xC0208016` — the vendor's own.
+- It is wired into `drivers/mali/mali.sh`, applied right after `mali.patch`, exactly as
+  `kirin990.patch` is wired into `kirin.sh`.
+
+`static_assert(sizeof(hreq) == 32)` keeps the layout honest at compile time. The patch does not
+touch Arm/MTK kernels: their first (or second) ioctl already succeeds.
 
 Known-good precedent: issue #27 of `zenithblue-oss/panvk-kbase-android` (vivo X300, Mali-G1-Ultra,
 v14): "24 bytes first, then 40 bytes with zeroed extras on ENOTTY".

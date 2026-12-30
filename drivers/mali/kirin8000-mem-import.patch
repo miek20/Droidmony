@@ -1,0 +1,69 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 6ab8ab3..6b82562 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -1489,11 +1489,17 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
+     * union kbase_ioctl_mem_import, so it is 40 bytes there and the Arm
+     * 24-byte _IOWR encoding is unknown to the kernel (ENOTTY).  Retry with
+     * the 40-byte layout; zeroed extras select the "no PBHA hint" path.
+-    * Latched per process: 0 unknown, 1 Arm layout, 2 MTK layout. */
++    *
++    * Huawei's kbase (Kirin 8000 / Mali-G610, CSF uAPI 1.18) grew the same
++    * union to 32 bytes: its own libGLES_mali.so sends _IOWR(0x80, 22, 32)
++    * = 0xC0208016, so the Arm 24-byte word is ENOTTY there too.  Retry with
++    * a zeroed 32-byte layout; zeroed extras pick the default (non-PBHA)
++    * path, as in the MTK case.
++    * Latched per process: 0 unknown, 1 Arm, 2 MTK, 3 Huawei. */
+    static uint32_t import_layout;
+    int ret = -1;
+ 
+-   if (p_atomic_read(&import_layout) != 2) {
++   if (p_atomic_read(&import_layout) != 2 && p_atomic_read(&import_layout) != 3) {
+       ret = ioctl(dev->fd, KBASE_IOCTL_MEM_IMPORT, &req);
+       if (!ret && p_atomic_cmpxchg(&import_layout, 0, 1) == 0)
+          mesa_logi("kbase: mem_import via MEM_IMPORT (24 bytes)");
+@@ -1541,6 +1547,44 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
+       }
+    }
+ 
++   if (ret && (p_atomic_read(&import_layout) == 3 || errno == ENOTTY)) {
++      union {
++         struct {
++            uint64_t flags;
++            uint64_t phandle;
++            uint32_t type;
++            uint32_t padding;
++            uint64_t reserved;
++         } in;
++         struct {
++            uint64_t flags;
++            uint64_t gpu_va;
++            uint64_t va_pages;
++            uint64_t reserved;
++         } out;
++      } hreq = {
++         .in = {
++            .flags = req.in.flags,
++            .phandle = req.in.phandle,
++            .type = req.in.type,
++         },
++      };
++      static_assert(sizeof(hreq) == 32, "Huawei mem_import layout");
++
++      if (p_atomic_read(&import_layout) != 3)
++         mesa_logw("kbase: KBASE_IOCTL_MEM_IMPORT failed: %s; trying the "
++                   "Huawei layout", strerror(errno));
++      ret = ioctl(dev->fd, _IOWR(KBASE_IOCTL_TYPE, 22, __typeof__(hreq)),
++                  &hreq);
++      if (!ret) {
++         req.out.flags = hreq.out.flags;
++         req.out.gpu_va = hreq.out.gpu_va;
++         req.out.va_pages = hreq.out.va_pages;
++         if (p_atomic_cmpxchg(&import_layout, 0, 3) == 0)
++            mesa_logi("kbase: mem_import via Huawei layout (32 bytes)");
++      }
++   }
++
+    if (ret) {
+       mesa_loge("kbase: KBASE_IOCTL_MEM_IMPORT failed: %s", strerror(errno));
+       goto err_close_dmabuf;
